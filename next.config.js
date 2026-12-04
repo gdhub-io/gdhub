@@ -89,6 +89,8 @@ const nextConfig = {
 	// The stand opens every page in one session: without dropping what the disk
 	// cache already holds, its dev server grew past 20 GB (GDHUB-130).
 	experimental: {
+		...(process.env.NODE_ENV === "development" &&
+			process.env.NEXT_REQUEST_INSIGHTS === "1" && { requestInsights: true }),
 		// Every (app) route is dynamic, so without this each tab switch is a server
 		// round trip, including a tab opened seconds ago.
 		staleTimes: { dynamic: 30 },
