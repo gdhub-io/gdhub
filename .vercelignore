@@ -14,7 +14,12 @@
 /.github/
 /.mcp.json
 
-/docker/
+# The checkpoint Playwright specs import these two functions during type checking.
+/docker/*
+!/docker/artifact-browser/
+/docker/artifact-browser/*
+!/docker/artifact-browser/fibery.mjs
+!/docker/artifact-browser/page-content.mjs
 /Dockerfile
 /docker-compose.yml
 /.dockerignore

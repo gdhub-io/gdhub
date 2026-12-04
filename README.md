@@ -56,3 +56,21 @@ Cursor). Custom subagents are in [.claude/agents/](.claude/agents/).
   `@gdhub-io/gdhub-prisma` package (`node_modules/@gdhub-io/gdhub-prisma/prisma/schema.prisma`).
 - Linting/formatting is handled by **Biome** (ESLint is disabled): tabs, double quotes.
 - Payments integration details: [PADDLE_INTEGRATION.md](PADDLE_INTEGRATION.md).
+
+### Local browser inspection for checkpoint artifacts
+
+Start the local browser and queue worker with `docker compose up -d --build artifact-worker`.
+The worker shares the existing Redis service and handles two inspections at once.
+For a host-run app, enable `ARTIFACT_BROWSER_ENABLED=true` and point `REDIS_URL`
+at the Compose Redis instance. Compose configures both for its dev service.
+A shared page attached to a checkpoint can supply up to three JPEG screenshots
+and 20,000 characters of rendered text to the curator. The Chromium service is
+on an internal network. Its HTTP proxy only connects to public web destinations.
+The app waits up to three seconds for a browser result per read. Slower jobs continue
+in Redis and repeated reads of the same link in a checkpoint reuse the job. Pending
+or unavailable inspections remain eligible for the next checkpoint evidence pass.
+The final AI review and verdict are retried while task evidence is pending.
+Redis keeps at most 128 recent results. Unclaimed results expire after eight days
+to cover the weekly review interval. An evicted result can be rendered again.
+Once read, a result remains available for another two minutes.
+Stop the browser services with `docker compose stop artifact-worker artifact-browser`.

@@ -5,6 +5,7 @@ import {
 	CheckpointStatus,
 	CheckpointVerdict,
 } from "@/config/prisma-enums";
+import { seeCheckpointEvidence } from "@/services/checkpoints/flows/evidence-seen";
 
 vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://gdhub.test");
 
@@ -311,6 +312,17 @@ describe("writeDueReviews", () => {
 		sessionUpdateMany.mockResolvedValue({ count: 0 });
 		expect(await writeDueReviews()).toBe(0);
 		expect(reviewSprint).not.toHaveBeenCalled();
+	});
+
+	it("releases the final review claim when a task's browser inspection is pending", async () => {
+		sessionFindUniqueOrThrow.mockResolvedValue({ index: 5, checkpointId: "cp" });
+		vi.mocked(seeCheckpointEvidence).mockResolvedValueOnce("pending");
+
+		expect(await writeDueReviews()).toBe(0);
+		expect(reviewSprint).not.toHaveBeenCalled();
+		expect(sessionUpdate).toHaveBeenCalledWith(
+			expect.objectContaining({ data: { contentStatus: null } }),
+		);
 	});
 
 	it("reviews the sprint behind, drops made-up ids and tells the team once each", async () => {

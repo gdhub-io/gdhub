@@ -1,4 +1,5 @@
 import {
+	ArtifactCheckStatus,
 	CheckpointJournalKind,
 	CheckpointStatus,
 	CheckpointVerdict,
@@ -18,6 +19,7 @@ import {
 	runCron,
 	signInAs,
 	startWithoutPaying,
+	waitForFirstLetter,
 } from "./support/stand";
 
 /**
@@ -42,6 +44,7 @@ test("evidence of something else, or a dead link, misses the goal", async ({
 
 	const checkpointId = await startWithoutPaying(page, project);
 	log.track(checkpointId);
+	await waitForFirstLetter(checkpointId);
 
 	const outcomes = await addTasks(page, checkpointId, [
 		GAME.tasks[3],
@@ -61,6 +64,20 @@ test("evidence of something else, or a dead link, misses the goal", async ({
 	}
 	log.step("Two tasks: one with evidence of something else, one with a dead link");
 
+	await expect
+		.poll(
+			() => prisma.checkpointItemEvidence.count({
+				where: {
+					OR: [
+						{ itemId: outcomes[0].id, match: { not: null } },
+						{ itemId: outcomes[1].id, artifact: { checkStatus: ArtifactCheckStatus.Unreachable } },
+					],
+				},
+			}),
+			{ timeout: 120_000 },
+		)
+		.toBe(2);
+
 	await makeToday(checkpointId, 29);
 	await runCron(page);
 
@@ -74,8 +91,11 @@ test("evidence of something else, or a dead link, misses the goal", async ({
 		where: { checkpointId, kind: CheckpointJournalKind.Verdict },
 		select: { output: true },
 	});
-	const { unproven } = verdict.output as { unproven: { reason: string }[] };
-	// The dead link is the platform's fact; the mismatch is the model's reading.
-	expect(unproven.map((task) => task.reason)).toContain("broken");
+	expect(verdict.output).toMatchObject({
+		unproven: expect.arrayContaining([
+			expect.objectContaining({ id: outcomes[0].id, reason: "doesNotMatch" }),
+			expect.objectContaining({ id: outcomes[1].id, reason: "broken" }),
+		]),
+	});
 	log.step(`Day 29: Goal missed — ${JSON.stringify(verdict.output)}`);
 });

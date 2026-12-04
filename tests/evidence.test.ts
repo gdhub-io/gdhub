@@ -3,12 +3,14 @@ import { devlogMediaLinks } from "@/repositories/checkpoints/evidence-seen";
 import { fetchBody } from "@/services/artifact-check/safe-fetch";
 import { devlogMediaLines, seeCheckpointEvidence, seeDevlogMedia } from "@/services/checkpoints/flows/evidence-seen";
 import { notifyEvidenceMismatch } from "@/services/checkpoints/notifications";
+import { inspectPage } from "@/services/evidence/browser";
 import { describeMedia, judgeEvidence } from "@/services/evidence/judge";
 import { readableLink } from "@/services/evidence/links";
 import { readEvidence } from "@/services/evidence/read";
 import { prisma } from "@/services/prisma";
 
 vi.mock("@/services/artifact-check/safe-fetch", () => ({ fetchBody: vi.fn() }));
+vi.mock("@/services/evidence/browser", () => ({ inspectPage: vi.fn() }));
 vi.mock("@/services/evidence/web-read", () => ({ readViaWebSearch: vi.fn(async () => null) }));
 vi.mock("@/services/evidence/frames", () => ({
 	videoFrames: vi.fn(async (_: Uint8Array, maxSeconds: number) => ({
@@ -110,6 +112,34 @@ describe("share links the curator can read", () => {
 });
 
 describe("reading what is behind a link", () => {
+	it("renders a document shell only when enabled and never opens a build in Chromium", async () => {
+		vi.stubEnv("ARTIFACT_BROWSER_ENABLED", "true");
+		try {
+			const link = "https://example.com/shared";
+			vi.mocked(fetchBody).mockResolvedValue(body("text/html", "<nav>Home Projects About Contact Account Settings</nav><main></main><script>load()</script>"));
+			const content = { text: "Rendered scene", images: [{ data: new Uint8Array([1]), mediaType: "image/jpeg" }], videoSeconds: 0, unread: null };
+			vi.mocked(inspectPage).mockResolvedValue(content);
+			expect(await readEvidence(link, { videoSecondsLeft: 0 })).toEqual(content);
+			await readEvidence(link, { videoSecondsLeft: 0, pageOnly: true });
+			expect(inspectPage).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it("retains document text when the browser worker is offline", async () => {
+		vi.stubEnv("ARTIFACT_BROWSER_ENABLED", "true");
+		try {
+			const words = "A complete description of the opening scene.";
+			vi.mocked(fetchBody).mockResolvedValue(body("text/html", `<main>${words}</main>`));
+			vi.mocked(inspectPage).mockResolvedValue({ text: null, images: [], videoSeconds: 0, unread: "worker offline", deferred: true });
+			expect(await readEvidence("https://example.com/doc", { videoSecondsLeft: 0 }))
+				.toMatchObject({ text: words, unread: "worker offline", deferred: true });
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
 	it("reads a page as its words, without scripts", async () => {
 		vi.mocked(fetchBody).mockResolvedValue(
 			body(
@@ -192,10 +222,85 @@ describe("looking at a checkpoint's evidence", () => {
 		artifact: { type: "GameplayVideo", name: null, description: null, link },
 	});
 
+	it("retries deferred evidence without a judgement or journal entry, then records the completed read", async () => {
+		vi.stubEnv("ARTIFACT_BROWSER_ENABLED", "true");
+		try {
+			const link = "https://example.com/scene";
+			vi.mocked(prisma.checkpointItemEvidence.findMany).mockResolvedValue([piece("a", link)] as never);
+			vi.mocked(fetchBody).mockResolvedValue(body("text/html", "<main>A short public description of the opening scene.</main>"));
+			vi.mocked(inspectPage)
+				.mockResolvedValueOnce({ text: null, images: [], videoSeconds: 0, unread: "pending", deferred: true })
+				.mockResolvedValueOnce({ text: "Rendered scene", images: [], videoSeconds: 0, unread: null });
+
+			await expect(seeCheckpointEvidence("cp1")).resolves.toBe("pending");
+			expect(prisma.checkpointItemEvidence.update).not.toHaveBeenCalled();
+			expect(judgeEvidence).not.toHaveBeenCalled();
+			expect(journalled()).toHaveLength(0);
+
+			await seeCheckpointEvidence("cp1");
+			expect(judgeEvidence).toHaveBeenCalledOnce();
+			expect(journalled()).toHaveLength(1);
+			expect(prisma.checkpointItemEvidence.update).toHaveBeenCalledWith(
+				expect.objectContaining({ data: expect.objectContaining({ seenLink: link }) }),
+			);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	const mismatchTask = (id: string, evidence: object[]) => ({
+		id, kind: "Outcome", text: `Task ${id}`, cut: false, acceptedNote: null, evidence,
+	});
+	const judgement = (link: string, match: string | null, matchNote: string | null) => ({
+		match, matchNote, seenLink: match ? link : null, artifact: { checkStatus: "Readable", link },
+	});
+
+	it.each(["Matches", "CannotTell"] as const)("waits for the other artifact before notifying when it later returns %s", async (match) => {
+		vi.stubEnv("ARTIFACT_BROWSER_ENABLED", "true");
+		try {
+			const image = "https://example.com/menu.png";
+			const page = "https://example.com/scene";
+			const missed = judgement(image, "DoesNotMatch", "A menu.");
+			vi.mocked(prisma.checkpointItemEvidence.findMany)
+				.mockResolvedValueOnce([piece("a", image), piece("a", page, null, "other")] as never)
+				.mockResolvedValueOnce([piece("a", image, image), piece("a", page, null, "other")] as never);
+			vi.mocked(prisma.checkpointItem.findMany).mockResolvedValueOnce([
+				mismatchTask("a", [missed, judgement(page, null, null)]),
+			] as never);
+			if (match === "CannotTell") {
+				vi.mocked(prisma.checkpointItem.findMany).mockResolvedValueOnce([
+					mismatchTask("a", [missed, judgement(page, match, "Reviewed.")]),
+				] as never);
+			}
+			vi.mocked(fetchBody)
+				.mockResolvedValueOnce(body("image/png"))
+				.mockResolvedValue(body("text/html", "<main>A public scene.</main>"));
+			vi.mocked(inspectPage)
+				.mockResolvedValueOnce({ text: null, images: [], videoSeconds: 0, unread: "pending", deferred: true })
+				.mockResolvedValueOnce({ text: "Rendered scene", images: [], videoSeconds: 0, unread: null });
+			vi.mocked(judgeEvidence)
+				.mockResolvedValueOnce({ match: "DoesNotMatch", note: "A menu." })
+				.mockResolvedValueOnce({ match, note: "Reviewed." });
+
+			await expect(seeCheckpointEvidence("cp1")).resolves.toBe("pending");
+			expect(notifyEvidenceMismatch).not.toHaveBeenCalled();
+			await seeCheckpointEvidence("cp1");
+			if (match === "Matches") expect(notifyEvidenceMismatch).not.toHaveBeenCalled();
+			else expect(notifyEvidenceMismatch).toHaveBeenCalledWith(
+				"cp1", expect.objectContaining({ id: "a" }), "A menu.", image,
+			);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
 	it("tells the author when the evidence does not show the task, and only then", async () => {
 		vi.mocked(prisma.checkpointItemEvidence.findMany).mockResolvedValue([
 			piece("a", "https://example.com/a.png"),
 			piece("b", "https://example.com/b.png"),
+		] as never);
+		vi.mocked(prisma.checkpointItem.findMany).mockResolvedValueOnce([
+			mismatchTask("b", [judgement("https://example.com/b.png", "DoesNotMatch", "A menu.")]),
 		] as never);
 		vi.mocked(fetchBody).mockResolvedValue(body("image/png"));
 		vi.mocked(judgeEvidence)

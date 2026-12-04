@@ -6,6 +6,7 @@ import {
 	fetchBody,
 	type OpenFailure,
 } from "@/services/artifact-check/safe-fetch";
+import { inspectPage } from "./browser";
 import { videoFrames } from "./frames";
 import { oembedUrl, readableLink, type VideoPage } from "./links";
 import {
@@ -34,6 +35,8 @@ export type EvidenceImage = { data: Uint8Array; mediaType: string };
  * words, what it could not read and why — it goes into the prompt as it is.
  */
 export type EvidenceContent = {
+	/** The worker has not produced a final result; retry before judging or journaling. */
+	deferred?: true;
 	text: string | null;
 	images: EvidenceImage[];
 	/** Seconds of video looked at, charged to the sprint's budget. */
@@ -150,20 +153,45 @@ async function viaWebSearch(
 	);
 }
 
-async function readNotionPage(page: NotionPage): Promise<EvidenceContent> {
+async function readNotionPage(
+	page: NotionPage,
+	browserLink?: string,
+	checkpointId?: string,
+): Promise<EvidenceContent> {
 	const loaded = await loadNotionBlocks(page);
 	// Web search cannot help here: Notion answers its reader with a 404.
 	if (!loaded.ok) return nothing(FAILED[loaded.reason]);
 	const { text, images } = notionText(loaded.blocks, page.pageId);
-	if (!text) return nothing("the Notion page is not shared to the web");
+	if (!text && !images)
+		return nothing("the Notion page is not shared to the web");
+	if (images && browserLink) {
+		const rendered = await inspectPage(browserLink, checkpointId);
+		if (rendered.deferred)
+			return { ...rendered, text: text ? capped(text, MAX_TEXT_CHARS) : null };
+		if (rendered.images.length)
+			return {
+				...rendered,
+				text: text
+					? `Notion page:\n${capped(text, MAX_TEXT_CHARS)}`
+					: rendered.text,
+				unread:
+					"screenshots cover selected viewports; embedded videos were not watched",
+			};
+	}
 	return {
-		text: `Notion page:\n${capped(text, MAX_TEXT_CHARS)}`,
+		text: text ? `Notion page:\n${capped(text, MAX_TEXT_CHARS)}` : null,
 		images: [],
 		videoSeconds: 0,
 		unread: images
 			? `the page's images and videos (${images}) were not looked at`
 			: null,
 	};
+}
+
+class DeferredRead extends Error {
+	constructor(readonly content: EvidenceContent) {
+		super(content.unread ?? "Browser inspection pending");
+	}
 }
 
 /**
@@ -183,9 +211,14 @@ export const readEvidence = (
 ): Promise<EvidenceContent> => {
 	const { meter: _, ...recorded } = options;
 	// On the e2e stand a page reads as it was recorded: a live one changes its counters.
-	return withCassette("evidence", { link, ...recorded }, () =>
-		readLive(link, options),
-	);
+	return withCassette("evidence", { link, ...recorded }, async () => {
+		const content = await readLive(link, options);
+		if (content.deferred) throw new DeferredRead(content);
+		return content;
+	}).catch((error) => {
+		if (error instanceof DeferredRead) return error.content;
+		throw error;
+	});
 };
 
 async function readLive(
@@ -197,7 +230,14 @@ async function readLive(
 	}: { videoSecondsLeft: number; pageOnly?: boolean; meter?: AiMeter },
 ): Promise<EvidenceContent> {
 	const notion = notionPage(link);
-	if (notion) return readNotionPage(notion);
+	const browserEnabled =
+		!pageOnly && process.env.ARTIFACT_BROWSER_ENABLED === "true";
+	if (notion)
+		return readNotionPage(
+			notion,
+			browserEnabled ? link : undefined,
+			meter?.checkpointId,
+		);
 
 	const target = readableLink(link);
 	if (target.videoPage) return readVideoPage(target.videoPage, link);
@@ -256,6 +296,16 @@ async function readLive(
 			return nothing(
 				"Google did not hand the file over: it is too large, or not open to anyone",
 			);
+		}
+		if (browserEnabled) {
+			const rendered = await inspectPage(link, meter?.checkpointId);
+			if (!rendered.unread || rendered.images.length || rendered.text)
+				return rendered;
+			const article = decode(bytes)
+				.match(/<(article|main|p)\b[^>]*>([\s\S]*?)<\/\1>/gi)
+				?.join(" ");
+			const direct = article && pageText(article);
+			return direct ? { ...rendered, text: direct } : rendered;
 		}
 		const text = pageText(decode(bytes));
 		return text ? textOnly(text) : viaWebSearch(link, JS_SHELL, meter);

@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "dependencies": {
+    "bullmq": "5.81.2",
+    "ioredis": "5.11.1",
+    "ipaddr.js": "2.2.0",
+    "playwright-core": "1.63.0"
+  }
+}

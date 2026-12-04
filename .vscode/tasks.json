@@ -2,9 +2,11 @@
 	"version": "2.0.0",
 	"tasks": [
 		{
-			"type": "eslint",
-			"problemMatcher": ["$eslint-stylish"],
-			"label": "eslint: lint whole folder"
+			"label": "Biome: lint project",
+			"type": "process",
+			"command": "bun",
+			"args": ["run", "lint"],
+			"problemMatcher": []
 		}
 	]
 }
