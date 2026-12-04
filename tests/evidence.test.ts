@@ -3,12 +3,14 @@ import { devlogMediaLinks } from "@/repositories/checkpoints/evidence-seen";
 import { fetchBody } from "@/services/artifact-check/safe-fetch";
 import { devlogMediaLines, seeCheckpointEvidence, seeDevlogMedia } from "@/services/checkpoints/flows/evidence-seen";
 import { notifyEvidenceMismatch } from "@/services/checkpoints/notifications";
+import { inspectPage } from "@/services/evidence/browser";
 import { describeMedia, judgeEvidence } from "@/services/evidence/judge";
 import { readableLink } from "@/services/evidence/links";
 import { readEvidence } from "@/services/evidence/read";
 import { prisma } from "@/services/prisma";
 
 vi.mock("@/services/artifact-check/safe-fetch", () => ({ fetchBody: vi.fn() }));
+vi.mock("@/services/evidence/browser", () => ({ inspectPage: vi.fn() }));
 vi.mock("@/services/evidence/web-read", () => ({ readViaWebSearch: vi.fn(async () => null) }));
 vi.mock("@/services/evidence/frames", () => ({
 	videoFrames: vi.fn(async (_: Uint8Array, maxSeconds: number) => ({
@@ -110,6 +112,34 @@ describe("share links the curator can read", () => {
 });
 
 describe("reading what is behind a link", () => {
+	it("renders a document shell only when enabled and never opens a build in Chromium", async () => {
+		vi.stubEnv("ARTIFACT_BROWSER_ENABLED", "true");
+		try {
+			const link = "https://example.com/shared";
+			vi.mocked(fetchBody).mockResolvedValue(body("text/html", "<nav>Home Projects About Contact Account Settings</nav><main></main><script>load()</script>"));
+			const content = { text: "Rendered scene", images: [{ data: new Uint8Array([1]), mediaType: "image/jpeg" }], videoSeconds: 0, unread: null };
+			vi.mocked(inspectPage).mockResolvedValue(content);
+			expect(await readEvidence(link, { videoSecondsLeft: 0 })).toEqual(content);
+			await readEvidence(link, { videoSecondsLeft: 0, pageOnly: true });
+			expect(inspectPage).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it("retains document text when the browser worker is offline", async () => {
+		vi.stubEnv("ARTIFACT_BROWSER_ENABLED", "true");
+		try {
+			const words = "A complete description of the opening scene.";
+			vi.mocked(fetchBody).mockResolvedValue(body("text/html", `<main>${words}</main>`));
+			vi.mocked(inspectPage).mockResolvedValue({ text: null, images: [], videoSeconds: 0, unread: "worker offline" });
+			expect(await readEvidence("https://example.com/doc", { videoSecondsLeft: 0 }))
+				.toMatchObject({ text: words, unread: "worker offline" });
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
 	it("reads a page as its words, without scripts", async () => {
 		vi.mocked(fetchBody).mockResolvedValue(
 			body(
