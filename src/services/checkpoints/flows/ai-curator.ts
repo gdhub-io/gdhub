@@ -513,7 +513,7 @@ export const reportInputFor = async (
 	// and the report says what that evidence shows.
 	if (look) {
 		await recheckCheckpointArtifacts(checkpointId);
-		await seeCheckpointEvidence(checkpointId);
+		if ((await seeCheckpointEvidence(checkpointId)) === "pending") return null;
 	}
 
 	const checkpoint = await prisma.projectCheckpoint.findUnique({

@@ -504,7 +504,8 @@ export const writeReviewFor = async (sessionId: string, now: Date) => {
 	const final = session.index === FINAL_SESSION;
 	// A review looks first at anything missed; the final one comes before the
 	// verdict, which reads its direction (GDHUB-133).
-	await seeCheckpointEvidence(session.checkpointId);
+	const evidence = await seeCheckpointEvidence(session.checkpointId);
+	if (final && evidence === "pending") return false;
 
 	const checkpoint = await prisma.projectCheckpoint.findUniqueOrThrow({
 		where: { id: session.checkpointId },

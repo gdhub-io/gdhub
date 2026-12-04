@@ -6,4 +6,4 @@ Code and intent review identified two fallback issues. The reader now preserves 
 
 ## Remaining verification
 
-This change has been exercised locally. VPS availability, Vercel execution limits, and a production load test remain open. The checkpoint flow still waits for a queued job and can persist an unavailable browser inspection as an unread result. Resolve those failure modes before enabling production traffic.
+This change has been exercised locally. VPS availability, Vercel execution limits, and a production load test remain open. GDHUB-270 addressed the two checkpoint failure modes found here. A browser read now returns within a three-second budget, and the checkpoint retries temporary outages before recording an assessment.
