@@ -259,6 +259,18 @@ export async function startWithoutPaying(page: Page, project: Project) {
 	return draft;
 }
 
+/** Payment returns before the opening picture and the curator's first letter are written. */
+export async function waitForFirstLetter(checkpointId: string) {
+	await expect
+		.poll(
+			() => prisma.checkpointJournalEntry.count({
+				where: { checkpointId, kind: CheckpointJournalKind.Letter },
+			}),
+			{ timeout: 120_000 },
+		)
+		.toBeGreaterThan(0);
+}
+
 /** A draft with what is done so far, as the entry's project step saves it. */
 export async function makeDraft(page: Page, project: Project) {
 	const saved = await page.request.put("/api/checkpoint/entry/project", {

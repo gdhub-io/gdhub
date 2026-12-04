@@ -113,6 +113,10 @@ bun run test:e2e:checkpoints # one worker: the nightly cron is shared
   — they need `E2E_TEST_AUTH=1` and never run in production — so the app the team
   uses never gets a recorded answer. A prompt change records a new cassette; the
   diff shows it in review.
+- For a recording-only run, start the built stand with
+  `LLM_CASSETTES=replay bun run stand:start`, then run
+  `LLM_CASSETTES=replay bun run test:e2e` in another terminal. Both processes
+  use the same recordings, including when a spec invokes a service directly.
 - Refreshing cassettes: run only the flows whose prompts changed — new recordings
   are added, the rest stay. After a full green run, `bun run cassettes:prune
   <time the run started>` removes recordings it never used (each answer touches its

@@ -23,7 +23,7 @@ export DAILY_EMULATED=1
 export DAILY_WEBHOOK_SECRET=ZTJlLWRhaWx5LXNlY3JldA==
 export CRON_SECRET=e2e-cron
 export CHECKPOINTS_PURCHASE_OPEN=true
-export LLM_CASSETTES=auto
+export LLM_CASSETTES="${LLM_CASSETTES:-auto}"
 export NEXT_DIST_DIR=.next-test
 export NEXTAUTH_URL=$STAND
 export DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:55432/gdhub_test

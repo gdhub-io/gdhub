@@ -20,6 +20,7 @@ import {
 	runCron,
 	signInAs,
 	startWithoutPaying,
+	waitForFirstLetter,
 } from "./support/stand";
 
 /**
@@ -50,6 +51,7 @@ test("a withdrawal inside 14 days is refunded less the reviews written", async (
 	browser,
 }) => {
 	const { page, checkpoint } = await buy(browser, "author-d16");
+	await waitForFirstLetter(checkpoint.id);
 	await makeToday(checkpoint.id, 8);
 	await runCron(page);
 	const review = await prisma.checkpointSession.findUniqueOrThrow({

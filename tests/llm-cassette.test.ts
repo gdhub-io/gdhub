@@ -70,6 +70,22 @@ describe("on the stand", () => {
 		expect(call).toHaveBeenCalledOnce();
 	});
 
+	it("binds task references in concurrent and replayed answers to each caller's rows", async () => {
+		onStand("auto");
+		const first = "cmvteb2j3006d5qz8kbdqrlsz";
+		const second = "cmwzz0000000000000000abcd";
+		const call = vi.fn(async () => ({ itemId: first }));
+		const read = (id: string) => cassette.withCassette("tasks", { id }, call);
+
+		expect(await Promise.all([read(first), read(second)])).toEqual([
+			{ itemId: first },
+			{ itemId: second },
+		]);
+		onStand("replay");
+		expect(await read(second)).toEqual({ itemId: second });
+		expect(call).toHaveBeenCalledOnce();
+	});
+
 	it("fails a missing recording in replay rather than calling the model", async () => {
 		onStand("replay");
 		const call = vi.fn(async () => "live");
