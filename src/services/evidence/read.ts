@@ -35,6 +35,8 @@ export type EvidenceImage = { data: Uint8Array; mediaType: string };
  * words, what it could not read and why — it goes into the prompt as it is.
  */
 export type EvidenceContent = {
+	/** The worker has not produced a final result; retry before judging or journaling. */
+	deferred?: true;
 	text: string | null;
 	images: EvidenceImage[];
 	/** Seconds of video looked at, charged to the sprint's budget. */
@@ -154,6 +156,7 @@ async function viaWebSearch(
 async function readNotionPage(
 	page: NotionPage,
 	browserLink?: string,
+	checkpointId?: string,
 ): Promise<EvidenceContent> {
 	const loaded = await loadNotionBlocks(page);
 	// Web search cannot help here: Notion answers its reader with a 404.
@@ -162,7 +165,9 @@ async function readNotionPage(
 	if (!text && !images)
 		return nothing("the Notion page is not shared to the web");
 	if (images && browserLink) {
-		const rendered = await inspectPage(browserLink);
+		const rendered = await inspectPage(browserLink, checkpointId);
+		if (rendered.deferred)
+			return { ...rendered, text: text ? capped(text, MAX_TEXT_CHARS) : null };
 		if (rendered.images.length)
 			return {
 				...rendered,
@@ -183,6 +188,12 @@ async function readNotionPage(
 	};
 }
 
+class DeferredRead extends Error {
+	constructor(readonly content: EvidenceContent) {
+		super(content.unread ?? "Browser inspection pending");
+	}
+}
+
 /**
  * Read one link for the AI curator: a document as text, an image as an image, a
  * video as frames, a page as its words. Nothing is run and a build is never
@@ -200,9 +211,14 @@ export const readEvidence = (
 ): Promise<EvidenceContent> => {
 	const { meter: _, ...recorded } = options;
 	// On the e2e stand a page reads as it was recorded: a live one changes its counters.
-	return withCassette("evidence", { link, ...recorded }, () =>
-		readLive(link, options),
-	);
+	return withCassette("evidence", { link, ...recorded }, async () => {
+		const content = await readLive(link, options);
+		if (content.deferred) throw new DeferredRead(content);
+		return content;
+	}).catch((error) => {
+		if (error instanceof DeferredRead) return error.content;
+		throw error;
+	});
 };
 
 async function readLive(
@@ -216,7 +232,12 @@ async function readLive(
 	const notion = notionPage(link);
 	const browserEnabled =
 		!pageOnly && process.env.ARTIFACT_BROWSER_ENABLED === "true";
-	if (notion) return readNotionPage(notion, browserEnabled ? link : undefined);
+	if (notion)
+		return readNotionPage(
+			notion,
+			browserEnabled ? link : undefined,
+			meter?.checkpointId,
+		);
 
 	const target = readableLink(link);
 	if (target.videoPage) return readVideoPage(target.videoPage, link);
@@ -277,7 +298,7 @@ async function readLive(
 			);
 		}
 		if (browserEnabled) {
-			const rendered = await inspectPage(link);
+			const rendered = await inspectPage(link, meter?.checkpointId);
 			if (!rendered.unread || rendered.images.length || rendered.text)
 				return rendered;
 			const article = decode(bytes)

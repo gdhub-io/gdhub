@@ -136,6 +136,8 @@ export async function evidenceLook(
 		return null;
 	});
 	if (!content) return null;
+	if (content.deferred)
+		return { deferred: true, videoSeconds: 0, judged: null, row: null };
 
 	const task = {
 		task: item.text,
@@ -178,7 +180,7 @@ export async function artifactLook(
 ): Promise<Look | null> {
 	const meter = { checkpointId, purpose };
 	const content = await readArtifact(artifact, left, meter).catch(() => null);
-	if (!content) return null;
+	if (!content || content.deferred) return null;
 	const shows = await describeRead(content, meter, undefined, hint).catch(
 		() => null,
 	);
@@ -213,7 +215,7 @@ export async function mediaLook(
 		videoSecondsLeft: left,
 		meter,
 	}).catch(() => null);
-	if (!content) return null;
+	if (!content || content.deferred) return null;
 	const shows = await describeRead(content, meter, undefined, hint).catch(
 		() => null,
 	);
@@ -273,11 +275,8 @@ export async function seeCheckpointEvidence(checkpointId: string) {
 		select: { ...evidencePieceSelect, seenLink: true },
 	});
 
-	// A task whose artifact missed it this run, told about once all are judged.
-	const missed = new Map<
-		string,
-		{ item: { id: string; text: string }; note: string; link: string }
-	>();
+	let browserPending = false;
+	const needsMismatchCheck = new Set<string>();
 	let left =
 		SPRINT_VIDEO_SECONDS -
 		videoSecondsOf(await sprintLooks(checkpointId, sprint));
@@ -288,6 +287,7 @@ export async function seeCheckpointEvidence(checkpointId: string) {
 		devlogs ??= await checkpointDevlogWords(checkpointId);
 		const look = await evidenceLook(checkpointId, sprint, piece, left, devlogs);
 		if (!look) continue;
+		if (look.deferred) browserPending = true;
 		left -= look.videoSeconds;
 		if (!look.row) continue;
 		const { judged } = look;
@@ -300,19 +300,14 @@ export async function seeCheckpointEvidence(checkpointId: string) {
 				seenLink: artifact.link,
 			},
 		});
-		if (
-			judged.match === EvidenceMatch.DoesNotMatch ||
-			judged.match === EvidenceMatch.Partly
-		) {
-			missed.set(item.id, { item, note: judged.note, link: artifact.link });
-		}
+		if (judged.match !== EvidenceMatch.Matches) needsMismatchCheck.add(item.id);
 		await journal(look.row);
 	}
 
-	if (!missed.size) return;
+	if (!needsMismatchCheck.size) return browserPending ? "pending" : undefined;
 	// The task counts by its best artifact: one that shows it leaves nothing to fix.
 	const tasks = await prisma.checkpointItem.findMany({
-		where: { id: { in: [...missed.keys()] } },
+		where: { id: { in: [...needsMismatchCheck] } },
 		select: {
 			id: true,
 			kind: true,
@@ -320,10 +315,14 @@ export async function seeCheckpointEvidence(checkpointId: string) {
 			cut: true,
 			acceptedNote: true,
 			evidence: {
+				orderBy: { createdAt: "desc" },
 				select: {
 					match: true,
 					matchNote: true,
-					artifact: { select: { checkStatus: true, checkNote: true } },
+					seenLink: true,
+					artifact: {
+						select: { checkStatus: true, checkNote: true, link: true },
+					},
 				},
 			},
 		},
@@ -331,16 +330,30 @@ export async function seeCheckpointEvidence(checkpointId: string) {
 	const { notifyEvidenceMismatch } = await import(
 		"@/services/checkpoints/notifications"
 	);
-	const delivered = new Set(
-		tasks
-			.filter((task) => standingOf(task).is === "delivered")
-			.map(({ id }) => id),
-	);
-	for (const { item, note, link } of missed.values()) {
-		if (!delivered.has(item.id)) {
-			await notifyEvidenceMismatch(checkpointId, item, note, link);
-		}
+	for (const task of tasks) {
+		const readablePieces = task.evidence.filter(
+			({ artifact }) => artifact.checkStatus === ArtifactCheckStatus.Readable,
+		);
+		if (
+			readablePieces.some(
+				({ seenLink, artifact }) => seenLink !== artifact.link,
+			)
+		)
+			continue;
+		if (standingOf(task).is === "delivered") continue;
+		const missed = readablePieces.find(
+			({ match }) =>
+				match === EvidenceMatch.DoesNotMatch || match === EvidenceMatch.Partly,
+		);
+		if (missed?.matchNote != null)
+			await notifyEvidenceMismatch(
+				checkpointId,
+				task,
+				missed.matchNote,
+				missed.artifact.link,
+			);
 	}
+	return browserPending ? "pending" : undefined;
 }
 
 /**

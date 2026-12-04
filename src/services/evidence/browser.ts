@@ -1,4 +1,6 @@
-import { Queue, QueueEvents } from "bullmq";
+import { createHash } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import { Queue } from "bullmq";
 import { redisConnect } from "@/services/redis";
 import type { EvidenceContent } from "./read";
 
@@ -8,63 +10,85 @@ type Rendered = {
 	unread: string | null;
 };
 
-const name = "artifact-review";
+const REQUEST_BUDGET_MS = 3_000;
 
 function connect() {
-	const connection = redisConnect({ maxRetriesPerRequest: 1 });
+	const connection = redisConnect({
+		maxRetriesPerRequest: 1,
+		commandTimeout: 1_000,
+		connectTimeout: 1_000,
+	});
 	return {
 		connection,
-		queue: new Queue<{ link: string }, void>(name, { connection }),
-		events: new QueueEvents(name, {
-			connection: { ...connection.options, maxRetriesPerRequest: null },
-		}),
+		queue: new Queue<{ link: string }>("artifact-review", { connection }),
 	};
 }
 
 let client: ReturnType<typeof connect> | undefined;
 
-const unread = (reason: string): EvidenceContent => ({
+const deferred = (unread: string): EvidenceContent => ({
 	text: null,
 	images: [],
 	videoSeconds: 0,
-	unread: reason,
+	unread,
+	deferred: true,
 });
 
-export async function inspectPage(link: string): Promise<EvidenceContent> {
+export async function inspectPage(
+	link: string,
+	checkpointId?: string,
+): Promise<EvidenceContent> {
+	const id = createHash("sha256")
+		.update(JSON.stringify([checkpointId, link]))
+		.digest("hex");
+	const key = `artifact-review:result:${id}`;
+	const signal = AbortSignal.timeout(REQUEST_BUDGET_MS);
+	const pending = deferred("the browser inspection is pending");
 	try {
 		client ??= connect();
-		const { queue, events, connection } = client;
-		if (!(await queue.getWorkersCount())) {
-			return unread("the browser worker is offline");
-		}
-		const job = await queue.add(
-			"inspect",
-			{ link },
-			{
-				attempts: 2,
-				backoff: { type: "fixed", delay: 1000 },
-				removeOnComplete: { age: 60, count: 8 },
-				removeOnFail: { age: 300, count: 20 },
-			},
-		);
-		await job.waitUntilFinished(events, 45 * 60_000);
-		const resultKey = `artifact-review:result:${job.id}`;
-		const raw = await connection.get(resultKey);
-		if (!raw) throw new Error("The browser inspection result expired");
-		const rendered: Rendered = JSON.parse(raw);
-		await connection.del(resultKey);
-		return {
-			text: rendered.text,
-			images: rendered.screenshots.map((data) => ({
-				data: Buffer.from(data, "base64"),
-				mediaType: "image/jpeg",
-			})),
-			videoSeconds: 0,
-			unread: rendered.unread,
+		const { connection, queue } = client;
+		const inspect = async () => {
+			let raw = await connection.getex(key, "EX", 120);
+			if (!raw && !signal.aborted) {
+				await queue.add(
+					"inspect",
+					{ link },
+					{
+						jobId: id,
+						attempts: 2,
+						backoff: { type: "fixed", delay: 1000 },
+						removeOnComplete: true,
+						removeOnFail: true,
+					},
+				);
+				while (!raw && !signal.aborted) {
+					await sleep(250, undefined, { signal });
+					raw = await connection.getex(key, "EX", 120);
+				}
+			}
+			if (!raw) return pending;
+			const rendered: Rendered = JSON.parse(raw);
+			return {
+				text: rendered.text,
+				images: rendered.screenshots.map((data) => ({
+					data: Buffer.from(data, "base64"),
+					mediaType: "image/jpeg",
+				})),
+				videoSeconds: 0,
+				unread: rendered.unread,
+			};
 		};
+		return await Promise.race([
+			inspect(),
+			new Promise<EvidenceContent>((resolve) =>
+				signal.addEventListener("abort", () => resolve(pending), {
+					once: true,
+				}),
+			),
+		]);
 	} catch {
-		return unread(
-			"the browser inspection service could not complete the request",
+		return deferred(
+			"the browser inspection service is temporarily unavailable",
 		);
 	}
 }
