@@ -6,6 +6,9 @@ services:
     container_name: gdhub_dev
     env_file:
       - .env.docker
+    environment:
+      ARTIFACT_BROWSER_ENABLED: "true"
+      REDIS_URL: redis://default:password12345@redis:6379
     ports:
       - 3000:3000
       - 9229:9229
@@ -84,6 +87,33 @@ services:
     networks:
       - gdhub_network
 
+  artifact-browser:
+    image: gdhub-artifact-browser:local
+    build: ./docker/artifact-browser
+    command: ["node", "browser.mjs"]
+    init: true
+    shm_size: 512mb
+    security_opt:
+      - seccomp=./docker/artifact-browser/seccomp.json
+    networks:
+      - artifact_internal
+    restart: unless-stopped
+
+  artifact-worker:
+    image: gdhub-artifact-browser:local
+    pull_policy: never
+    command: ["node", "worker.mjs"]
+    init: true
+    environment:
+      REDIS_URL: redis://default:password12345@redis:6379
+    depends_on:
+      - redis
+      - artifact-browser
+    networks:
+      - gdhub_network
+      - artifact_internal
+    restart: unless-stopped
+
   broker:
     image: registry.gdhub.io/bullboard:latest
     container_name: gdhub_broker
@@ -93,7 +123,7 @@ services:
       - APP_USERNAME=admin
       - APP_PASSWORD=admin
       - REDIS_URL=redis://default:password12345@redis:6379
-      - QUEUES_LIST=telegram,matching
+      - QUEUES_LIST=telegram,matching,artifact-review
     ports:
       - '3003:3000'
     restart: unless-stopped
@@ -119,3 +149,5 @@ volumes:
 
 networks:
   gdhub_network:
+  artifact_internal:
+    internal: true

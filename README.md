@@ -56,3 +56,14 @@ Cursor). Custom subagents are in [.claude/agents/](.claude/agents/).
   `@gdhub-io/gdhub-prisma` package (`node_modules/@gdhub-io/gdhub-prisma/prisma/schema.prisma`).
 - Linting/formatting is handled by **Biome** (ESLint is disabled): tabs, double quotes.
 - Payments integration details: [PADDLE_INTEGRATION.md](PADDLE_INTEGRATION.md).
+
+### Local browser inspection for checkpoint artifacts
+
+Start the local browser and queue worker with `docker compose up -d --build artifact-worker`.
+The worker shares the existing Redis service and handles two inspections at once.
+For a host-run app, enable `ARTIFACT_BROWSER_ENABLED=true` and point `REDIS_URL`
+at the Compose Redis instance. Compose configures both for its dev service.
+A shared page attached to a checkpoint can supply up to three JPEG screenshots
+and 20,000 characters of rendered text to the curator. The Chromium service is
+on an internal network. Its HTTP proxy only connects to public web destinations.
+Stop the browser services with `docker compose stop artifact-worker artifact-browser`.
