@@ -32,6 +32,7 @@ export const cassetteMode = (): Mode | null => {
 		: null;
 };
 
+const ROW_ID = /\bc[a-z0-9]{24}\b/g;
 const MONTH = "(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\\.?";
 
 /**
@@ -39,8 +40,9 @@ const MONTH = "(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\\.?";
  * ids, the stand's run token, dates and times. Days of the checkpoint stay — the
  * stand moves time by them, so they are the same on every run.
  */
-export const normalizeForKey = (text: string) =>
-	text
+export const normalizeForKey = (text: string) => {
+	const positions = new Map<string, number>();
+	return text
 		.replace(
 			/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?/g,
 			"<time>",
@@ -49,13 +51,19 @@ export const normalizeForKey = (text: string) =>
 		.replace(new RegExp(`\\b\\d{1,2} ${MONTH}( \\d{4})?\\b`, "g"), "<date>")
 		.replace(new RegExp(`\\b${MONTH} \\d{1,2}(, \\d{4})?\\b`, "g"), "<date>")
 		.replace(/\b\d{1,2}:\d{2}\b/g, "<clock>")
-		.replace(/\bc[a-z0-9]{24}\b/g, "<id>")
+		.replace(ROW_ID, (id) => {
+			const seen = positions.get(id);
+			if (seen !== undefined) return `<id:${seen}>`;
+			positions.set(id, positions.size);
+			return "<id>";
+		})
 		.replace(
 			/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/g,
 			"<uuid>",
 		)
 		.replace(/-[0-9a-z]{8,9}(?=[@:])/g, "-<run>")
 		.replace(/\b([a-z][a-z0-9]*(?:-[a-z0-9]+)*)-\d+(?=[/?#"\s]|$)/g, "$1-<n>");
+};
 
 /** Bytes hash to their digest, so an image in a prompt keys by its content. */
 const stableJson = (value: unknown) =>
@@ -91,17 +99,30 @@ export const withCassette = async <T>(
 	const mode = cassetteMode();
 	if (!mode) return call();
 
-	const prompt = normalizeForKey(stableJson(material));
+	const input = stableJson(material);
+	const prompt = normalizeForKey(input);
 	const key = createHash("sha256").update(prompt).digest("hex").slice(0, 16);
 	const file = path.join(DIR, `${name}-${key}.json`);
 
+	// Structured answers refer to task IDs from the prompt. Bind them to this run's rows.
+	const rowIds = [...new Set(input.match(ROW_ID))];
+	const replay = () => {
+		const record = JSON.parse(readFileSync(file, "utf8"), readBytes) as {
+			rowIds?: string[];
+			answer: T;
+		};
+		if (!record.rowIds?.length) return revive(record.answer);
+		const bindings = new Map(record.rowIds.map((id, i) => [id, rowIds[i]]));
+		const bound = JSON.stringify(record.answer, writeBytes).replace(
+			ROW_ID,
+			(id) => bindings.get(id) ?? id,
+		);
+		return revive(JSON.parse(bound, readBytes) as T);
+	};
 	if (mode !== "record" && existsSync(file)) {
-		// Marked as used, so `cassettes:prune` keeps it after a full run.
 		const now = new Date();
 		utimesSync(file, now, now);
-		return revive(
-			JSON.parse(readFileSync(file, "utf8"), readBytes).answer as T,
-		);
+		return replay();
 	}
 	if (mode === "replay") {
 		throw new Error(
@@ -110,15 +131,22 @@ export const withCassette = async <T>(
 	}
 
 	const pending = inFlight.get(file);
-	if (pending) return pending as Promise<T>;
-	const recording = call();
+	if (pending) {
+		await pending;
+		return replay();
+	}
+	const recording = call().then((answer) => {
+		mkdirSync(DIR, { recursive: true });
+		const record = {
+			name,
+			prompt,
+			rowIds: rowIds.length ? rowIds : undefined,
+			answer,
+		};
+		writeFileSync(file, `${JSON.stringify(record, writeBytes, "\t")}\n`);
+		console.info(`[cassette] recorded ${path.basename(file)}`);
+		return answer;
+	});
 	inFlight.set(file, recording);
-	const answer = await recording.finally(() => inFlight.delete(file));
-	mkdirSync(DIR, { recursive: true });
-	writeFileSync(
-		file,
-		`${JSON.stringify({ name, prompt, answer }, writeBytes, "\t")}\n`,
-	);
-	console.info(`[cassette] recorded ${path.basename(file)}`);
-	return answer;
+	return recording.finally(() => inFlight.delete(file));
 };

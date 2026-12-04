@@ -44,8 +44,16 @@ export const aiModel = (configured: string) => {
 					id,
 					{ prompt: params.prompt, responseFormat: params.responseFormat },
 					async () => {
-						const { request: _, ...result } = await doGenerate();
-						return result;
+						const { request: _, response, ...result } = await doGenerate();
+						// The raw response duplicates the answer and contains provider cookies.
+						return {
+							...result,
+							response: response && {
+								id: response.id,
+								modelId: response.modelId,
+								timestamp: response.timestamp,
+							},
+						};
 					},
 					revive,
 				),
